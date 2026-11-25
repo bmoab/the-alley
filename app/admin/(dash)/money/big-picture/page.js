@@ -33,7 +33,7 @@ async function savePersonalAction(formData) {
 export default async function BigPicturePage({ searchParams }) {
   await requireStaffManager();
   // The last N full months (this month is still going, so it'd look small).
-  const n = [3, 4, 6, 12].includes(Number(searchParams?.n)) ? Number(searchParams.n) : 4;
+  const n = [3, 4, 6, 12].includes(Number(searchParams?.n)) ? Number(searchParams.n) : 3;
   const last = addMonths(thisMonth(), -1);
   const months = Array.from({ length: n }, (_, i) => addMonths(last, i - (n - 1)));
   const rows = await bigPicture(months);
