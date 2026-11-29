@@ -1,5 +1,5 @@
 "use client";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Card from "@/components/admin/ui/Card.js";
 import PendingButton from "@/components/admin/ui/PendingButton.js";
 import { formatMoney } from "@/lib/constants.js";
@@ -11,7 +11,10 @@ import { formatMoney } from "@/lib/constants.js";
  *
  * "Paid personally" is either the amounts typed in per month, or — with the
  * account slider below 100% — an estimate: if the Alley account carries only
- * part of the spending, the rest is what it paid out times (rest ÷ part).
+ * part of the spending, everything paid personally is what it paid out times
+ * (rest ÷ part). Bills ticked as paid personally are already on the page, so
+ * they come off that estimate rather than being counted twice. The slider and
+ * the ticks are remembered.
  */
 
 const IN = [
@@ -140,7 +143,7 @@ function Breakdown({ title, lines, total, color }) {
   );
 }
 
-export default function BigPicture({ rows, n, saveAction }) {
+export default function BigPicture({ rows, n, saveAction, prefs = {}, bills = [], savePrefsAction }) {
   const hasData = (r) => IN.some((l) => r.income[l.key]) || OUT.some((l) => l.key !== "personal" && r.costs[l.key]);
   const [on, setOn] = useState(() => new Set(rows.filter(hasData).map((r) => r.month)));
   const [personal, setPersonal] = useState(() => Object.fromEntries(rows.map((r) => [r.month, r.personal ? String(r.personal) : ""])));
@@ -148,9 +151,35 @@ export default function BigPicture({ rows, n, saveAction }) {
   const [edits, setEdits] = useState({});
   const [lv, setLv] = useState({ rentals: 0, rent: 0, shopPct: 0, staffPct: 0, cut: 0 });
   // How much of the Alley's spending goes through the Alley account (100 = all of it).
-  const [thru, setThru] = useState(100);
+  const [thru, setThru] = useState(prefs.thru || 100);
+  // Bills (Money → Bills) paid from a personal account: already on the page.
+  const [persBills, setPersBills] = useState(() => new Set(prefs.personalBills || []));
   const sliderOn = thru < 100;
   const ratio = (100 - thru) / thru;
+
+  // Remember the slider and the ticks a moment after they change.
+  const [prefsSaved, setPrefsSaved] = useState("");
+  const firstRun = useRef(true);
+  useEffect(() => {
+    if (firstRun.current) {
+      firstRun.current = false;
+      return;
+    }
+    if (!savePrefsAction) return;
+    setPrefsSaved("");
+    const t = setTimeout(() => {
+      savePrefsAction({ thru, personalBills: [...persBills] })
+        .then(() => setPrefsSaved("Saved"))
+        .catch(() => setPrefsSaved("Couldn't save — try again"));
+    }, 700);
+    return () => clearTimeout(t);
+  }, [thru, persBills, savePrefsAction]);
+  const toggleBill = (id) =>
+    setPersBills((prev) => {
+      const next = new Set(prev);
+      next.has(id) ? next.delete(id) : next.add(id);
+      return next;
+    });
   const dirty = rows.some((r) => num(personal[r.month]) !== (r.personal || 0) || (notes[r.month] || "") !== (r.personalNote || ""));
 
   // A month with no bank statement yet borrows the average of the ticked months that have one.
@@ -161,14 +190,18 @@ export default function BigPicture({ rows, n, saveAction }) {
       rows.map((r) => {
         const inn = r2(IN.reduce((s, l) => s + (r.income[l.key] || 0), 0));
         const outBiz = r2(OUT.reduce((s, l) => s + (l.key === "personal" ? 0 : r.costs[l.key] || 0), 0));
-        const est = r2((r.hasBank ? r.accountOut : bankAvg) * ratio);
+        // Everything paid personally, then less the bills already on the page.
+        const allPers = r2((r.hasBank ? r.accountOut : bankAvg) * ratio);
+        const billsPers = r2((r.bills || []).filter((b) => persBills.has(b.id)).reduce((s, b) => s + b.amount, 0));
+        const est = r2(Math.max(0, allPers - billsPers));
         const pers = sliderOn ? est : num(personal[r.month]);
-        return { ...r, on: on.has(r.month), inn, outBiz, est, pers, out: r2(outBiz + pers), net: r2(inn - outBiz - pers) };
+        return { ...r, on: on.has(r.month), inn, outBiz, allPers, billsPers, est, pers, out: r2(outBiz + pers), net: r2(inn - outBiz - pers) };
       }),
-    [rows, personal, on, sliderOn, ratio, bankAvg]
+    [rows, personal, on, sliderOn, ratio, bankAvg, persBills]
   );
   const used = months.filter((m) => m.on);
   const noBank = used.filter((m) => !m.hasBank);
+  const avgUsed = (k) => (used.length ? r2(used.reduce((t, m) => t + (m[k] || 0), 0) / used.length) : 0);
   const avgOf = (side, key) => {
     if (!used.length) return 0;
     const v = used.reduce((s, m) => s + (key === "personal" ? m.pers : side === "in" ? m.income[key] || 0 : m.costs[key] || 0), 0);
@@ -209,7 +242,7 @@ export default function BigPicture({ rows, n, saveAction }) {
     const k = `${side}.${l.key}`;
     const avg = avgOf(side, l.key);
     const edited = edits[k] != null && edits[k] !== "";
-    const hint = l.key === "personal" && sliderOn ? `estimate: ${100 - thru}% of spending` : l.hint;
+    const hint = l.key === "personal" && sliderOn ? `estimate: ${100 - thru}% of spending${persBills.size ? ", less bills ticked" : ""}` : l.hint;
     return (
       <li key={l.key} className="flex items-center justify-between gap-3 py-1.5">
         <span className="min-w-0 text-sm">
@@ -302,27 +335,53 @@ export default function BigPicture({ rows, n, saveAction }) {
           />
         </div>
         {sliderOn ? (
-          <div className="mt-3 space-y-1 text-sm">
+          <div className="mt-4 space-y-3 text-sm">
+            {bills.length ? (
+              <div>
+                <p className="font-medium text-ink">Bills paid from a personal account</p>
+                <p className="text-xs text-ink-muted">They&apos;re already on the page, so they come out of the estimate instead of being counted twice.</p>
+                <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1.5">
+                  {bills.map((b) => (
+                    <label key={b.id} className="flex items-center gap-2 text-sm text-ink">
+                      <input type="checkbox" checked={persBills.has(b.id)} onChange={() => toggleBill(b.id)} />
+                      {b.name}
+                    </label>
+                  ))}
+                </div>
+              </div>
+            ) : null}
             <p className="text-ink">
               {bankAvg ? (
                 <>
                   The Alley account paid out about <strong className="tabular-nums">{whole(bankAvg)}</strong> a month. If that&apos;s {thru}% of the
-                  spending, about <strong className="tabular-nums text-rust">{whole(bankAvg * ratio)}</strong> a month ({whole(bankAvg * ratio * 12)} a
-                  year) was paid personally.
+                  spending, the Alley spends about <strong className="tabular-nums">{whole(bankAvg + avgUsed("allPers"))}</strong> a month in all, and about{" "}
+                  <strong className="tabular-nums">{whole(avgUsed("allPers"))}</strong> of it is paid personally.
+                  {avgUsed("billsPers") ? (
+                    <>
+                      {" "}
+                      {whole(avgUsed("billsPers"))} of that is the bills ticked above, already on the page, so{" "}
+                      <strong className="tabular-nums text-rust">{whole(avgUsed("est"))}</strong> a month is added as paid personally.
+                    </>
+                  ) : (
+                    <>
+                      {" "}
+                      That&apos;s added as paid personally ({whole(avgUsed("est") * 12)} a year).
+                    </>
+                  )}
                 </>
               ) : (
                 "Upload a bank statement for at least one of these months (Money → Bank) to estimate from."
               )}
             </p>
             <p className="text-xs text-ink-muted">
-              Counts everything that left the account except transfers to the owner and sales tax. If something paid personally is already on the Money
-              page — a bill typed into Bills, say — it&apos;s now counted twice, so ease the slider up a little.
+              &ldquo;Paid out&rdquo; is everything that left the Alley account except transfers to the owner and sales tax.
               {noBank.length && bankAvg
                 ? ` No bank statement yet for ${noBank.map((m) => m.label).join(", ")}, so ${noBank.length === 1 ? "it uses" : "they use"} the average of the months that have one.`
                 : ""}
             </p>
           </div>
         ) : null}
+        {prefsSaved ? <p className="mt-2 text-xs text-ink-muted">{prefsSaved} — it&apos;ll be set like this next time.</p> : null}
       </Card>
 
       <Card pad="md">

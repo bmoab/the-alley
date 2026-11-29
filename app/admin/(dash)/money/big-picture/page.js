@@ -1,7 +1,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { requireStaffManager, getActor } from "@/lib/auth.js";
-import { MONTH_RE, bigPicture, monthLabel, savePersonal, thisMonth } from "@/lib/money.js";
+import { MONTH_RE, bigPicture, bigPicturePrefs, listAccounts, monthLabel, saveBigPicturePrefs, savePersonal, thisMonth } from "@/lib/money.js";
 import { shiftDate } from "@/lib/constants.js";
 import PageHeader from "@/components/admin/ui/PageHeader.js";
 import Button from "@/components/admin/ui/Button.js";
@@ -30,6 +30,13 @@ async function savePersonalAction(formData) {
   to("Saved what was paid personally.");
 }
 
+/** Remember the account-share slider and which bills are paid personally (no redirect: it saves as they change). */
+async function savePrefsAction(prefs) {
+  "use server";
+  await requireStaffManager();
+  saveBigPicturePrefs(prefs || {});
+}
+
 export default async function BigPicturePage({ searchParams }) {
   await requireStaffManager();
   // The last N full months (this month is still going, so it'd look small).
@@ -37,6 +44,8 @@ export default async function BigPicturePage({ searchParams }) {
   const last = addMonths(thisMonth(), -1);
   const months = Array.from({ length: n }, (_, i) => addMonths(last, i - (n - 1)));
   const rows = await bigPicture(months);
+  const prefs = bigPicturePrefs();
+  const bills = listAccounts({ activeOnly: true }).map((a) => ({ id: a.id, name: a.name }));
 
   return (
     <div>
@@ -57,7 +66,7 @@ export default async function BigPicturePage({ searchParams }) {
           </div>
         }
       />
-      <BigPicture rows={rows} n={n} saveAction={savePersonalAction} />
+      <BigPicture rows={rows} n={n} saveAction={savePersonalAction} prefs={prefs} bills={bills} savePrefsAction={savePrefsAction} />
     </div>
   );
 }
