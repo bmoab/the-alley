@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import Link from "next/link";
 import { getBookingByInvoice } from "@/lib/bookings.js";
 import { confirmBookingPaid } from "@/lib/payments.js";
+import { isSquareConfigured } from "@/lib/square.js";
 import {
   spaceName,
   formatDate,
@@ -13,16 +14,24 @@ import {
 
 export const metadata = { title: "Complete your payment" };
 
+// This is the demo checkout. It confirms a booking without taking any money,
+// so it only works for simulated (SIM-) invoices or when Square isn't set up.
+// Real bills are paid on Square's own pages and confirmed by the webhook.
+function isDemoInvoice(invoiceId) {
+  return !isSquareConfigured() || String(invoiceId || "").startsWith("SIM-");
+}
+
 async function pay(formData) {
   "use server";
   const invoiceId = formData.get("invoiceId");
+  if (!isDemoInvoice(invoiceId)) redirect("/");
   const booking = getBookingByInvoice(invoiceId);
   if (booking) await confirmBookingPaid(booking.id);
   redirect(`/pay/${invoiceId}?done=1`);
 }
 
 export default function PayPage({ params, searchParams }) {
-  const booking = getBookingByInvoice(params.invoiceId);
+  const booking = isDemoInvoice(params.invoiceId) ? getBookingByInvoice(params.invoiceId) : null;
   const done = searchParams?.done;
 
   if (!booking) {
